@@ -3,10 +3,13 @@ import { persist, createJSONStorage } from 'zustand/middleware'
 import { 
   AppState, 
   Task, 
+  TemplateTask,
+  DailyTaskCategory,
   DailyRecord, 
   OngoingTask, 
   Folder,
   TaskActions,
+  TemplateTaskActions,
   OngoingTaskActions,
   FolderActions,
   GamificationActions,
@@ -19,6 +22,15 @@ import {
   DailyStat,
   TrackingState
 } from './types'
+
+export const DAILY_TASK_CATEGORIES: { id: DailyTaskCategory; label: string }[] = [
+  { id: 'priority-today', label: 'Priority Today' },
+  { id: 'priority-scheduled', label: 'Priority Scheduled' },
+  { id: 'admin', label: 'Admin' },
+  { id: 'fun', label: 'Fun' },
+]
+
+const DEFAULT_DAILY_TASK_CATEGORY: DailyTaskCategory = 'priority-today'
 
 // Helper to generate unique IDs
 const generateId = () => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
@@ -48,11 +60,18 @@ const findParentTask = (tasks: Task[], taskId: string, parent: Task | null = nul
 
 // Helper to remove task from tree
 const removeTask = (tasks: Task[], taskId: string): Task[] => {
-  return tasks.filter(task => {
-    if (task.id === taskId) return false
-    task.children = removeTask(task.children, taskId)
-    return true
-  })
+  return tasks.reduce<Task[]>((nextTasks, task) => {
+    if (task.id === taskId) {
+      return nextTasks
+    }
+
+    nextTasks.push({
+      ...task,
+      children: removeTask(task.children, taskId),
+    })
+
+    return nextTasks
+  }, [])
 }
 
 // Helper to update task in tree
@@ -92,6 +111,60 @@ const cloneTimerConfiguration = (timer?: Task["timer"]): Task["timer"] => {
   }
 }
 
+const normalizeTaskTree = (
+  tasks: Task[],
+  parentId: string | null = null,
+  fallbackCategory: DailyTaskCategory = DEFAULT_DAILY_TASK_CATEGORY
+): Task[] =>
+  tasks.map((task, index) => {
+    const category = task.category ?? fallbackCategory
+
+    return {
+      ...task,
+      category,
+      parentId,
+      order: typeof task.order === 'number' ? task.order : index,
+      children: normalizeTaskTree(task.children ?? [], task.id, category),
+    }
+  })
+
+const normalizeDailyRecord = (record: DailyRecord): DailyRecord => ({
+  ...record,
+  tasks: syncTaskCompletionState(normalizeTaskTree(record.tasks ?? [])),
+})
+
+const normalizeDailyRecords = (records: Record<string, DailyRecord>): Record<string, DailyRecord> =>
+  Object.fromEntries(
+    Object.entries(records).map(([date, record]) => [date, normalizeDailyRecord(record)])
+  )
+
+const normalizeTemplateTree = (
+  tasks: TemplateTask[],
+  isRoot = true
+): TemplateTask[] =>
+  tasks.map(task => ({
+    ...task,
+    folderId: isRoot ? task.folderId : undefined,
+    children: normalizeTemplateTree(task.children ?? [], false),
+  }))
+
+const normalizeTemplateTasks = (tasks: TemplateTask[]): TemplateTask[] =>
+  syncTemplateCompletionState(normalizeTemplateTree(tasks ?? []))
+
+const cloneTemplateTimerConfiguration = (timer?: TemplateTask["timer"]): TemplateTask["timer"] => {
+  if (!timer) return undefined
+
+  return {
+    duration: timer.duration,
+    isRunning: false,
+    isExpired: false,
+    startedAt: undefined,
+    completedAt: undefined,
+    minutesSaved: undefined,
+    minutesOvertime: undefined,
+  }
+}
+
 // Helper to duplicate task and all children
 const duplicateTaskRecursive = (task: Task, newParentId: string | null): Task => {
   const newId = generateId()
@@ -99,6 +172,7 @@ const duplicateTaskRecursive = (task: Task, newParentId: string | null): Task =>
     ...task,
     id: newId,
     parentId: newParentId,
+    category: task.category,
     completed: false,
     completedAt: undefined,
     timer: cloneTimerConfiguration(task.timer),
@@ -128,8 +202,156 @@ const syncTaskCompletionState = (tasks: Task[]): Task[] => {
       completedAt: allChildrenComplete
         ? task.completedAt ?? new Date().toISOString()
         : undefined,
+      timer: (() => {
+        const derivedDuration = children.reduce(
+          (total, child) => total + (child.timer?.duration ?? 0),
+          0
+        )
+
+        if (derivedDuration <= 0 && !task.timer?.isRunning) {
+          return undefined
+        }
+
+        return {
+          duration: derivedDuration,
+          isRunning: task.timer?.isRunning ?? false,
+          isExpired: task.timer?.isExpired ?? false,
+          startedAt: task.timer?.startedAt,
+          completedAt: task.timer?.completedAt,
+          minutesSaved: task.timer?.minutesSaved,
+          minutesOvertime: task.timer?.minutesOvertime,
+        }
+      })(),
     }
   })
+}
+
+const findTemplateTask = (tasks: TemplateTask[], taskId: string): TemplateTask | null => {
+  for (const task of tasks) {
+    if (task.id === taskId) return task
+    const found = findTemplateTask(task.children, taskId)
+    if (found) return found
+  }
+  return null
+}
+
+const findTemplateParentTask = (
+  tasks: TemplateTask[],
+  taskId: string,
+  parent: TemplateTask | null = null
+): TemplateTask | null => {
+  for (const task of tasks) {
+    if (task.id === taskId) return parent
+    const found = findTemplateParentTask(task.children, taskId, task)
+    if (found !== null) return found
+  }
+  return null
+}
+
+const removeTemplateTask = (tasks: TemplateTask[], taskId: string): TemplateTask[] => {
+  return tasks
+    .filter(task => task.id !== taskId)
+    .map(task => ({
+      ...task,
+      children: removeTemplateTask(task.children, taskId),
+    }))
+}
+
+const updateTemplateTaskInTree = (
+  tasks: TemplateTask[],
+  taskId: string,
+  updates: Partial<TemplateTask>
+): TemplateTask[] => {
+  return tasks.map(task => {
+    if (task.id === taskId) {
+      return { ...task, ...updates }
+    }
+
+    return {
+      ...task,
+      children: updateTemplateTaskInTree(task.children, taskId, updates),
+    }
+  })
+}
+
+const addTemplateTaskToParent = (
+  tasks: TemplateTask[],
+  parentId: string | null,
+  newTask: TemplateTask
+): TemplateTask[] => {
+  if (parentId === null) {
+    return [...tasks, newTask]
+  }
+
+  return tasks.map(task => {
+    if (task.id === parentId) {
+      return { ...task, children: [...task.children, newTask] }
+    }
+
+    return {
+      ...task,
+      children: addTemplateTaskToParent(task.children, parentId, newTask),
+    }
+  })
+}
+
+const duplicateTemplateTaskRecursive = (task: TemplateTask): TemplateTask => ({
+  ...task,
+  id: generateId(),
+  completed: false,
+  completedAt: undefined,
+  timer: cloneTemplateTimerConfiguration(task.timer),
+  createdAt: new Date().toISOString(),
+  folderId: task.folderId,
+  children: task.children.map(duplicateTemplateTaskRecursive),
+})
+
+const syncTemplateCompletionState = (tasks: TemplateTask[]): TemplateTask[] => {
+  return tasks.map(task => {
+    const children = syncTemplateCompletionState(task.children)
+
+    if (children.length === 0) {
+      return { ...task, children }
+    }
+
+    const allChildrenComplete = children.every(child => child.completed)
+
+    return {
+      ...task,
+      children,
+      completed: allChildrenComplete,
+      completedAt: allChildrenComplete
+        ? task.completedAt ?? new Date().toISOString()
+        : undefined,
+    }
+  })
+}
+
+const collectTemplateTaskIds = (task: TemplateTask): string[] => [
+  task.id,
+  ...task.children.flatMap(collectTemplateTaskIds),
+]
+
+const insertTemplateTaskAfter = (
+  tasks: TemplateTask[],
+  targetId: string,
+  newTask: TemplateTask
+): TemplateTask[] => {
+  const nextTasks: TemplateTask[] = []
+
+  for (const task of tasks) {
+    if (task.id === targetId) {
+      nextTasks.push(task, newTask)
+      continue
+    }
+
+    nextTasks.push({
+      ...task,
+      children: insertTemplateTaskAfter(task.children, targetId, newTask),
+    })
+  }
+
+  return nextTasks
 }
 
 // Helper to get siblings of a task
@@ -221,6 +443,66 @@ export const calculateProgress = (tasks: Task[]): { total: number; completed: nu
   return { total, completed }
 }
 
+export const calculateEffectiveTaskProgress = (tasks: Task[]): { total: number; completed: number } => {
+  let total = 0
+  let completed = 0
+
+  const countItems = (taskList: Task[]) => {
+    for (const task of taskList) {
+      if (task.children.length > 0) {
+        countItems(task.children)
+      } else {
+        total += 1
+        if (task.completed) completed += 1
+      }
+    }
+  }
+
+  countItems(tasks)
+  return { total, completed }
+}
+
+export const calculateCategoryTaskProgress = (
+  tasks: Task[],
+  category: DailyTaskCategory
+): { total: number; completed: number } =>
+  calculateEffectiveTaskProgress(tasks.filter(task => task.category === category))
+
+const cloneTemplateTaskToDailyTask = (
+  templateTask: TemplateTask,
+  category: DailyTaskCategory,
+  parentId: string | null,
+  order: number
+): Task => {
+  const newId = generateId()
+  const templateTimerSetup =
+    templateTask.timer
+      ? cloneTimerConfiguration(templateTask.timer)
+      : templateTask.duration && templateTask.duration > 0
+        ? {
+            duration: templateTask.duration * 60,
+            isRunning: false,
+            isExpired: false,
+          }
+        : undefined
+
+  return {
+    id: newId,
+    title: templateTask.title,
+    description: '',
+    completed: templateTask.completed,
+    category,
+    children: templateTask.children.map((child, childIndex) =>
+      cloneTemplateTaskToDailyTask(child, category, newId, childIndex)
+    ),
+    parentId,
+    createdAt: new Date().toISOString(),
+    completedAt: templateTask.completed ? templateTask.completedAt : undefined,
+    order,
+    timer: templateTimerSetup,
+  }
+}
+
 export const calculateParentTaskProgress = (tasks: Task[]): { total: number; completed: number } => ({
   total: tasks.length,
   completed: tasks.filter(task => task.completed).length,
@@ -245,10 +527,49 @@ export const calculateSubtaskProgress = (tasks: Task[]): { total: number; comple
 }
 
 export const calculateChildTimerDuration = (task: Task): number => {
-  return task.children.reduce((total, child) => {
-    const childDuration = child.timer?.duration ?? 0
-    return total + childDuration + calculateChildTimerDuration(child)
-  }, 0)
+  return task.children.reduce((total, child) => total + (child.timer?.duration ?? 0), 0)
+}
+
+const reorderSiblingTasks = (
+  tasks: Task[],
+  parentId: string | null,
+  taskIds: string[]
+): Task[] => {
+  if (parentId === null) {
+    const byId = new Map(tasks.map(task => [task.id, task]))
+    const reordered = taskIds
+      .map(id => byId.get(id))
+      .filter((task): task is Task => task !== undefined)
+    const remaining = tasks.filter(task => !taskIds.includes(task.id))
+
+    return [...reordered, ...remaining].map((task, index) => ({
+      ...task,
+      order: index,
+    }))
+  }
+
+  return tasks.map(task => {
+    if (task.id === parentId) {
+      const byId = new Map(task.children.map(child => [child.id, child]))
+      const reorderedChildren = taskIds
+        .map(id => byId.get(id))
+        .filter((child): child is Task => child !== undefined)
+      const remainingChildren = task.children.filter(child => !taskIds.includes(child.id))
+
+      return {
+        ...task,
+        children: [...reorderedChildren, ...remainingChildren].map((child, index) => ({
+          ...child,
+          order: index,
+        })),
+      }
+    }
+
+    return {
+      ...task,
+      children: reorderSiblingTasks(task.children, parentId, taskIds),
+    }
+  })
 }
 
 // Initial state
@@ -258,6 +579,7 @@ const initialState: AppState = {
   selectedDate: getToday(),
   calendarView: 'month',
   ongoingTasks: [],
+  templateTasks: [],
   folders: [],
   gamification: {
     coins: 0,
@@ -283,6 +605,7 @@ const initialState: AppState = {
 
 type StoreState = AppState & 
   TaskActions & 
+  TemplateTaskActions &
   OngoingTaskActions & 
   FolderActions & 
   GamificationActions & 
@@ -305,7 +628,7 @@ export const useStore = create<StoreState>()(
       getOrCreateDailyRecord: (date: string) => {
         const state = get()
         if (state.dailyRecords[date]) {
-          return state.dailyRecords[date]
+          return normalizeDailyRecord(state.dailyRecords[date])
         }
         const newRecord: DailyRecord = {
           id: generateId(),
@@ -315,9 +638,9 @@ export const useStore = create<StoreState>()(
           updatedAt: new Date().toISOString()
         }
         set(state => ({
-          dailyRecords: { ...state.dailyRecords, [date]: newRecord }
+          dailyRecords: { ...state.dailyRecords, [date]: normalizeDailyRecord(newRecord) }
         }))
-        return newRecord
+        return normalizeDailyRecord(newRecord)
       },
 
       // Hydrate state from external source
@@ -328,8 +651,9 @@ export const useStore = create<StoreState>()(
       // Task Actions
       addTask: (parentId, date, taskData = {}) => {
         const record = get().getOrCreateDailyRecord(date)
+        const parentTask = parentId ? findTask(record.tasks, parentId) : null
         const siblings = parentId 
-          ? findTask(record.tasks, parentId)?.children || []
+          ? parentTask?.children || []
           : record.tasks
         
         const newTask: Task = {
@@ -337,6 +661,7 @@ export const useStore = create<StoreState>()(
           title: taskData.title || 'New Task',
           description: taskData.description || '',
           completed: false,
+          category: taskData.category || parentTask?.category || DEFAULT_DAILY_TASK_CATEGORY,
           children: [],
           parentId,
           createdAt: new Date().toISOString(),
@@ -491,7 +816,12 @@ export const useStore = create<StoreState>()(
         let newTasks = removeTask(record.tasks, taskId)
         
         // Update parent reference
-        const movedTask = { ...task, parentId: newParentId }
+        const newParent = newParentId ? findTask(newTasks, newParentId) : null
+        const movedTask = {
+          ...task,
+          parentId: newParentId,
+          category: newParent?.category ?? task.category,
+        }
         
         // Add to new position
         newTasks = addTaskToParent(newTasks, newParentId, movedTask)
@@ -542,35 +872,14 @@ export const useStore = create<StoreState>()(
         const record = get().dailyRecords[date]
         if (!record) return
 
-        const reorderInTree = (tasks: Task[]): Task[] => {
-          return tasks.map(task => {
-            if (task.id === parentId || (parentId === null && !task.parentId)) {
-              const children = parentId === null ? tasks : task.children
-              const reordered = taskIds
-                .map(id => children.find(c => c.id === id))
-                .filter((t): t is Task => t !== undefined)
-                .map((t, i) => ({ ...t, order: i }))
-              
-              if (parentId === null) return { ...task, order: taskIds.indexOf(task.id) }
-              return { ...task, children: reordered }
-            }
-            return { ...task, children: reorderInTree(task.children) }
-          })
-        }
-
         set(state => ({
           dailyRecords: {
             ...state.dailyRecords,
             [date]: {
               ...record,
-              tasks: parentId === null 
-                ? syncTaskCompletionState(
-                    taskIds
-                      .map(id => record.tasks.find(t => t.id === id))
-                      .filter((t): t is Task => t !== undefined)
-                      .map((t, i) => ({ ...t, order: i }))
-                  )
-                : syncTaskCompletionState(reorderInTree(record.tasks)),
+              tasks: syncTaskCompletionState(
+                reorderSiblingTasks(record.tasks, parentId, taskIds)
+              ),
               updatedAt: new Date().toISOString()
             }
           }
@@ -608,6 +917,37 @@ export const useStore = create<StoreState>()(
         }
       },
 
+      addTaskFromTemplate: (date, category, templateTaskId, quantity = 1) => {
+        const record = get().getOrCreateDailyRecord(date)
+        const templateTask = findTemplateTask(get().templateTasks, templateTaskId)
+        if (!templateTask) return
+        const safeQuantity = Math.max(1, Math.floor(quantity))
+
+        let nextTasks = record.tasks
+        let siblingCount = record.tasks.filter(task => task.category === category).length
+
+        for (let index = 0; index < safeQuantity; index += 1) {
+          const newTask = cloneTemplateTaskToDailyTask(
+            templateTask,
+            category,
+            null,
+            siblingCount + index
+          )
+          nextTasks = addTaskToParent(nextTasks, null, newTask)
+        }
+
+        set(state => ({
+          dailyRecords: {
+            ...state.dailyRecords,
+            [date]: {
+              ...record,
+              tasks: syncTaskCompletionState(nextTasks),
+              updatedAt: new Date().toISOString(),
+            }
+          }
+        }))
+      },
+
       linkToOngoingTask: (taskId, date, ongoingTaskId, contributionValue) => {
         get().updateTask(taskId, date, {
           ongoingTaskId,
@@ -622,6 +962,137 @@ export const useStore = create<StoreState>()(
           contributionValue: undefined,
           contributionApplied: false
         })
+      },
+
+      // Template Task Actions
+      addTemplateTask: (parentId, taskData = {}) => {
+        const newTask: TemplateTask = {
+          id: generateId(),
+          title: taskData.title || 'New Task',
+          completed: false,
+          children: [],
+          duration: taskData.duration,
+          timer: taskData.timer,
+          createdAt: new Date().toISOString(),
+          ...taskData,
+        }
+
+        set(state => ({
+          templateTasks: syncTemplateCompletionState(
+            addTemplateTaskToParent(state.templateTasks, parentId, newTask)
+          ),
+        }))
+
+        return newTask
+      },
+
+      updateTemplateTask: (taskId, updates) => {
+        set(state => ({
+          templateTasks: syncTemplateCompletionState(
+            updateTemplateTaskInTree(state.templateTasks, taskId, updates)
+          ),
+        }))
+      },
+
+      deleteTemplateTask: (taskId) => {
+        const task = findTemplateTask(get().templateTasks, taskId)
+        if (!task) return
+
+        const taskIds = collectTemplateTaskIds(task)
+        for (const id of taskIds) {
+          get().catchNiffler(id)
+        }
+
+        set(state => ({
+          templateTasks: syncTemplateCompletionState(
+            removeTemplateTask(state.templateTasks, taskId)
+          ),
+        }))
+      },
+
+      duplicateTemplateTask: (taskId) => {
+        const task = findTemplateTask(get().templateTasks, taskId)
+        if (!task) return
+
+        const duplicated = duplicateTemplateTaskRecursive(task)
+        const parent = findTemplateParentTask(get().templateTasks, taskId)
+        set(state => ({
+          templateTasks: syncTemplateCompletionState(parent
+            ? updateTemplateTaskInTree(state.templateTasks, parent.id, {
+                children: insertTemplateTaskAfter(parent.children, taskId, duplicated),
+              })
+            : insertTemplateTaskAfter(state.templateTasks, taskId, duplicated)
+          ),
+        }))
+      },
+
+      toggleTemplateTaskComplete: (taskId) => {
+        const task = findTemplateTask(get().templateTasks, taskId)
+        if (!task) return
+
+        const newCompleted = !task.completed
+        const now = new Date().toISOString()
+        if (newCompleted && task.children.length > 0 && !task.children.every(child => child.completed)) {
+          return
+        }
+
+        if (newCompleted && task.timer?.isRunning && get().settings.gamificationEnabled) {
+          get().catchNiffler(taskId)
+        }
+
+        set(state => ({
+          templateTasks: syncTemplateCompletionState(
+            updateTemplateTaskInTree(state.templateTasks, taskId, {
+              completed: newCompleted,
+              completedAt: newCompleted ? now : undefined,
+              timer: newCompleted && task.timer
+                ? { ...task.timer, isRunning: false, completedAt: now }
+                : task.timer,
+            })
+          ),
+        }))
+      },
+
+      setTemplateTimer: (taskId, durationMinutes) => {
+        const task = findTemplateTask(get().templateTasks, taskId)
+        if (!task) return
+        if (task.timer?.isRunning) return
+
+        const safeDurationMinutes = durationMinutes ?? task.duration
+        if (!safeDurationMinutes || safeDurationMinutes <= 0) return
+
+        get().updateTemplateTask(taskId, {
+          duration: safeDurationMinutes,
+          timer: {
+            duration: safeDurationMinutes * 60,
+            isRunning: false,
+            isExpired: false,
+          },
+        })
+      },
+
+      startTemplateTimer: (taskId, durationMinutes) => {
+        const task = findTemplateTask(get().templateTasks, taskId)
+        if (!task) return
+
+        const safeDurationMinutes =
+          durationMinutes ?? task.duration ?? (task.timer ? Math.max(1, Math.round(task.timer.duration / 60)) : undefined)
+        if (!safeDurationMinutes || safeDurationMinutes <= 0) return
+        if (task.timer?.isRunning) return
+
+        get().updateTemplateTask(taskId, {
+          duration: safeDurationMinutes,
+          timer: {
+            duration: safeDurationMinutes * 60,
+            startedAt: new Date().toISOString(),
+            isRunning: true,
+            isExpired: false,
+          },
+        })
+
+        if (get().settings.gamificationEnabled) {
+          get().spawnNiffler(taskId)
+        }
       },
 
       // Ongoing Task Actions
@@ -733,7 +1204,12 @@ export const useStore = create<StoreState>()(
 
       deleteFolder: (folderId) => {
         set(state => ({
-          folders: state.folders.filter(folder => folder.id !== folderId)
+          folders: state.folders.filter(folder => folder.id !== folderId),
+          templateTasks: normalizeTemplateTasks(
+            state.templateTasks.map(task =>
+              task.folderId === folderId ? { ...task, folderId: undefined } : task
+            )
+          ),
         }))
       },
 
@@ -748,13 +1224,21 @@ export const useStore = create<StoreState>()(
               )
             )
           }))
-        } else {
+        } else if (itemType === 'ongoing') {
           set(state => ({
             ongoingTasks: state.ongoingTasks.map(task =>
               task.id === itemId 
                 ? { ...task, folderId: folderId || undefined }
                 : task
             )
+          }))
+        } else {
+          set(state => ({
+            templateTasks: normalizeTemplateTasks(
+              updateTemplateTaskInTree(state.templateTasks, itemId, {
+                folderId: folderId || undefined,
+              })
+            ),
           }))
         }
       },
@@ -904,9 +1388,20 @@ export const useStore = create<StoreState>()(
     {
       name: 'productivity-app-storage',
       storage: createJSONStorage(() => localStorage),
+      merge: (persistedState, currentState) => {
+        const typedPersistedState = persistedState as Partial<AppState> | undefined
+
+        return {
+          ...currentState,
+          ...typedPersistedState,
+          dailyRecords: normalizeDailyRecords(typedPersistedState?.dailyRecords ?? currentState.dailyRecords),
+          templateTasks: normalizeTemplateTasks(typedPersistedState?.templateTasks ?? currentState.templateTasks),
+        }
+      },
       partialize: (state) => ({
         dailyRecords: state.dailyRecords,
         ongoingTasks: state.ongoingTasks,
+        templateTasks: state.templateTasks,
         folders: state.folders,
         gamification: state.gamification,
         settings: state.settings
@@ -921,6 +1416,9 @@ export const useDailyRecord = (date: string) =>
 
 export const useOngoingTasks = () => 
   useStore(state => state.ongoingTasks)
+
+export const useTemplateTasks = () =>
+  useStore(state => state.templateTasks)
 
 export const useGamification = () => 
   useStore(state => state.gamification)

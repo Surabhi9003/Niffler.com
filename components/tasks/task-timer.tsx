@@ -86,14 +86,7 @@ export function TaskTimer({ timer, taskId, date, completed }: TaskTimerProps) {
     return `${mins}:${secs.toString().padStart(2, '0')}`
   }
 
-  if (completed) {
-    return (
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <Timer className="h-3 w-3" />
-        <span>Timer completed</span>
-      </div>
-    )
-  }
+  if (completed) return null
 
   return (
     <div className="flex items-center gap-3">

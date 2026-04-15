@@ -1,9 +1,16 @@
+export type DailyTaskCategory =
+  | 'priority-today'
+  | 'priority-scheduled'
+  | 'admin'
+  | 'fun'
+
 // Core Task Types - Unlimited nesting support
 export interface Task {
   id: string
   title: string
   description?: string
   completed: boolean
+  category: DailyTaskCategory
   children: Task[]
   parentId: string | null
   createdAt: string
@@ -19,6 +26,18 @@ export interface Task {
   contributionApplied?: boolean
   
   // Folder organization
+  folderId?: string
+}
+
+export interface TemplateTask {
+  id: string
+  title: string
+  completed: boolean
+  completedAt?: string
+  children: TemplateTask[]
+  duration?: number // in minutes
+  timer?: TaskTimer
+  createdAt: string
   folderId?: string
 }
 
@@ -83,7 +102,7 @@ export interface Folder {
   parentId: string | null
   children: Folder[]
   createdAt: string
-  type: 'daily' | 'ongoing' | 'mixed'
+  type: 'daily' | 'ongoing' | 'templates' | 'mixed'
 }
 
 // Gamification
@@ -149,6 +168,9 @@ export interface AppState {
   
   // Ongoing Tasks
   ongoingTasks: OngoingTask[]
+
+  // Templates
+  templateTasks: TemplateTask[]
   
   // Folders
   folders: Folder[]
@@ -164,7 +186,7 @@ export interface AppState {
   
   // UI State
   sidebarOpen: boolean
-  activeTab: 'daily' | 'ongoing' | 'folders' | 'analytics'
+  activeTab: 'daily' | 'deadline' | 'ongoing' | 'folders' | 'templates' | 'settings' | 'analytics'
   
   // Syncing
   lastSynced?: string
@@ -188,10 +210,28 @@ export interface TaskActions {
   
   // Timer
   startTimer: (taskId: string, date: string, durationMinutes: number) => void
+
+  // Templates
+  addTaskFromTemplate: (
+    date: string,
+    category: DailyTaskCategory,
+    templateTaskId: string,
+    quantity?: number
+  ) => void
   
   // Linking
   linkToOngoingTask: (taskId: string, date: string, ongoingTaskId: string, contributionValue: number) => void
   unlinkFromOngoingTask: (taskId: string, date: string) => void
+}
+
+export interface TemplateTaskActions {
+  addTemplateTask: (parentId: string | null, task?: Partial<TemplateTask>) => TemplateTask
+  updateTemplateTask: (taskId: string, updates: Partial<TemplateTask>) => void
+  deleteTemplateTask: (taskId: string) => void
+  duplicateTemplateTask: (taskId: string) => void
+  toggleTemplateTaskComplete: (taskId: string) => void
+  setTemplateTimer: (taskId: string, durationMinutes?: number) => void
+  startTemplateTimer: (taskId: string, durationMinutes?: number) => void
 }
 
 export interface OngoingTaskActions {
@@ -206,7 +246,7 @@ export interface FolderActions {
   addFolder: (folder: Partial<Folder>) => Folder
   updateFolder: (folderId: string, updates: Partial<Folder>) => void
   deleteFolder: (folderId: string) => void
-  moveToFolder: (itemId: string, folderId: string | null, itemType: 'daily' | 'ongoing') => void
+  moveToFolder: (itemId: string, folderId: string | null, itemType: 'daily' | 'ongoing' | 'template') => void
 }
 
 export interface GamificationActions {
