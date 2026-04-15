@@ -12,7 +12,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Layers,
-  Maximize2
+  Maximize2,
+  Bell,
+LayoutTemplate
 } from "lucide-react"
 import { useStore } from "@/lib/store"
 import { cn } from "@/lib/utils"
@@ -24,8 +26,9 @@ import { OngoingTasksList } from "./ongoing/ongoing-tasks-list"
 import { FoldersPanel } from "./folders/folders-panel"
 import { SettingsPanel } from "./settings/settings-panel"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { TemplatesPanel } from "./templates/templates-panel"
 
-type Tab = 'daily' | 'ongoing' | 'folders' | 'settings'
+type Tab = 'daily' | 'deadline' | 'ongoing' | 'folders' | 'templates' | 'settings'
 
 export function AppShell() {
   const [activeTab, setActiveTab] = useState<Tab>('daily')
@@ -59,11 +62,13 @@ export function AppShell() {
   }
 
   const tabs = [
-    { id: 'daily' as Tab, icon: Calendar, label: 'Daily' },
-    { id: 'ongoing' as Tab, icon: Target, label: 'Goals' },
-    { id: 'folders' as Tab, icon: Folder, label: 'Folders' },
-    { id: 'settings' as Tab, icon: Settings, label: 'Settings' },
-  ]
+{ id: 'daily' as Tab, icon: Calendar, label: 'Daily' },
+{ id: 'deadline' as Tab, icon: Bell, label: 'Deadline' },
+{ id: 'ongoing' as Tab, icon: Target, label: 'Goals' },
+{ id: 'folders' as Tab, icon: Folder, label: 'Folders' },
+{ id: 'templates' as Tab, icon: LayoutTemplate, label: 'Templates' },
+{ id: 'settings' as Tab, icon: Settings, label: 'Settings' },
+]
 
   const toggleDailySection = (section: keyof typeof dailySections) => {
     setDailySections((current) => {
@@ -416,9 +421,11 @@ export function AppShell() {
           ) : (
             <ScrollArea className="flex-1">
               <div className="p-4 lg:p-6 max-w-3xl mx-auto">
-                {activeTab === 'ongoing' && <OngoingTasksList />}
-                {activeTab === 'folders' && <FoldersPanel />}
-                {activeTab === 'settings' && <SettingsPanel />}
+                {activeTab === 'deadline' && (
+                  <div className="py-12 text-center text-muted-foreground"> Deadline section </div> )}
+                  {activeTab === 'ongoing' && <OngoingTasksList />} {activeTab === 'folders' &&
+                  <FoldersPanel />} {activeTab === 'templates' && <TemplatesPanel />} {activeTab === 'settings' &&
+                      <SettingsPanel />}
               </div>
             </ScrollArea>
           )}
